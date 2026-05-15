@@ -1,0 +1,270 @@
+# OpenSky
+
+```elixir
+Mix.install([
+  {:req, "~> 0.5.17"},
+  {:commanded, "~> 1.4"},
+  {:commanded_eventstore_adapter, "~> 1.4"},
+  {:jason, "~> 1.4"}
+])
+```
+
+## Section
+
+```elixir
+defmodule OpenSkyApp.Application do
+  use Commanded.Application,
+    otp_app: :opensky_app,
+    event_store: [
+      adapter: Commanded.EventStore.Adapters.InMemory,
+      serializer: Commanded.Serialization.JsonSerializer
+    ]
+end
+```
+
+```elixir
+defmodule OpenSkyApp.Supervisor do
+  use Supervisor
+
+  def start_link(init_arg) do
+    Supervisor.start_link(__MODULE__, init_arg, name: __MODULE__)
+  end
+
+  @impl true
+  def init(_init_arg) do
+    children = [
+      # Start the Commanded Application
+      #OpenSkyApp.Application
+
+      # You can add your Handlers or Process Managers here
+      # {MyApp.SomeHandler, []}
+
+      { OpenSkyApp.Poller, 
+        zone_id: "EFHK", 
+        interval_ms: :timer.seconds(30),
+        last_seen_ids: MapSet.new()
+        # You can override the default bbox here if needed
+      }
+    ]
+
+    Supervisor.init(children, strategy: :one_for_one)
+  end
+end
+```
+
+```elixir
+
+defmodule OpenSkyQuery do
+  def get_token() do
+    # Ensure you have your credentials stored in variables
+    client_id = System.get_env("LB_OPENSKY_CLIENT_ID")
+    client_secret = System.get_env("LB_OPENSKY_SECRET")
+
+    # Perform the POST request
+    response =
+      Req.post!(
+        "https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token",
+        form: [
+          grant_type: "client_credentials",
+          client_id: client_id,
+          client_secret: client_secret
+        ]
+      )
+
+    response.body["access_token"]
+  end
+
+  # [24.9150, 60.3000, 25.0150, 60.3420]
+
+  def get_states_helsinki( access_token ) do
+    # Helsinki airport bounding box
+    params = [
+      lamin: 60.3000,
+      lomin: 24.9150,
+      lamax: 60.3420,
+      lomax: 25.0150
+    ]
+
+    response =
+      Req.get!(
+        "https://opensky-network.org/api/states/all",
+        params: params,
+        # Use the token obtained previously
+        auth: {:bearer, access_token}
+      )
+    response.body["states"]
+  end
+end
+```
+
+```elixir
+defmodule OpenSkyApp.Poller do
+  use GenServer
+
+  defstruct last_seen_ids: MapSet.new(),
+            interval_ms: :timer.seconds(30),
+            zone_id: "EFHK"
+
+  def start_link(opts \\ []) do
+    initial_state = struct(__MODULE__, opts)
+    GenServer.start_link(__MODULE__, initial_state, name: __MODULE__)
+  end
+
+  @impl true
+  def init(init_state) do
+    # GenS callback
+    send(self(), :poll)
+    {:ok, init_state}
+  end
+
+  @impl true
+  def handle_info(:poll, %__MODULE__{} = state) do
+    new_current_ids = OpenSkyApp.Poller.fetch_and_analyze(state)
+
+   #Process.send_after(self(), :poll, state.interval_ms) 
+
+    {:noreply, %{state | last_seen_ids: new_current_ids}}
+  end
+
+  ### Helpers 
+
+  def fetch_and_analyze(current_state) do
+    token = OpenSkyQuery.get_token()
+
+    new_states = OpenSkyQuery.get_states_helsinki(token)
+
+    new_states_parsed = OpenSkyApp.Poller.parse_states(new_states)
+    # this is a map with aircrafts id as keys
+
+    new_states_mapset = MapSet.new(new_states_parsed)
+
+    # 2. Elements in A that are NOT in B (The Departures/Exits)
+    # Meaning: They were here, now they are gone.
+    exits = MapSet.difference(current_state.last_seen_ids, new_states_mapset)
+    # Result: MapSet<["FIN1"]>
+    exits |> IO.inspect(label: "Exited planes!")
+    # 3. Elements in B that are NOT in A (The Arrivals/Entries)
+    # Meaning: They weren't here, now they are.
+    entries = MapSet.difference(new_states_mapset, current_state.last_seen_ids)
+    entries |> IO.inspect(label: "Entered planes")
+
+    new_states_mapset
+  end
+
+  def parse_states(states) when is_list(states) do
+    states
+    |> Enum.into(%{}, fn vector ->
+      [
+        # 0
+        icao24,
+        # 1
+        _callsign,
+        # 2
+        origin_country,
+        # 3
+        time_position,
+        # 4
+        last_contact,
+        # 5
+        longitude,
+        # 6
+        latitude,
+        # 7
+        baro_altitude,
+        # 8
+        on_ground,
+        # 9 (ignore any remaining elements)
+        velocity | _
+      ] = vector
+
+      {icao24,
+       %{
+         origin_country: origin_country,
+         time_position: time_position,
+         last_contact: last_contact,
+         longitude: longitude,
+         latitude: latitude,
+         baro_altitude: baro_altitude,
+         on_ground: on_ground,
+         velocity: velocity
+       }}
+    end)
+  end
+end
+```
+
+```elixir
+
+
+# get the pid
+if p = Process.whereis(OpenSkyApp.Supervisor) do
+  Supervisor.stop(p)
+end
+
+# starts the supervisor
+{:ok, pid} = OpenSkyApp.Supervisor.start_link([])
+```
+
+```elixir
+access_token = OpenSkyQuery.get_token()
+```
+
+```elixir
+rr = OpenSkyQuery.get_states_helsinki(access_token)
+```
+
+```elixir
+defmodule Test do
+  def parse_states2(states) when is_list(states) do
+    states
+    |> Enum.into(%{}, fn vector ->
+      [
+        # 0
+        icao24,
+        # 1
+        _callsign,
+        # 2
+        origin_country,
+        # 3
+        time_position,
+        # 4
+        last_contact,
+        # 5
+        longitude,
+        # 6
+        latitude,
+        # 7
+        baro_altitude,
+        # 8
+        on_ground,
+        # 9 (ignore any remaining elements)
+        velocity | _
+      ] = vector
+
+      {icao24,
+       %{
+         origin_country: origin_country,
+         time_position: time_position,
+         last_contact: last_contact,
+         longitude: longitude,
+         latitude: latitude,
+         baro_altitude: baro_altitude,
+         on_ground: on_ground,
+         velocity: velocity
+       }}
+    end)
+  end
+end
+```
+
+```elixir
+rr = Test.parse_states2(rr)
+
+rr_mapset = MapSet.new(rr)
+```
+
+```elixir
+
+```
+
+<!-- livebook:{"offset":5739,"stamp":{"token":"XCP.UMjGvxiVJeaLTghEy9MZGCt9aUrsJjdna0mZhoWwK8Q-X9lyQ6pNmSEtZt-oJyjEBZEupEJqrwfam2Xs_6BjcjkkJqxlnCaT8fooSGK_ueJfGXCM4tjGJ4QLA-cTBq-5qqnw_BS6EGCQZc2NyPw-","version":2}} -->
