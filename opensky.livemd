@@ -194,6 +194,179 @@ end
 ```
 
 ```elixir
+### This are the Commands for the event sourcing
+
+defmodule OpenSkyApp.Commands.RegisterEntry do
+  @enforce_keys [:zone_id, :icao24]
+  defstruct [
+    :zone_id,
+    :icao24,
+    :origin_country,
+    :time_position,
+    :last_contact,
+    :longitude,
+    :latitude,
+    :baro_altitude,
+    :on_ground,
+    :velocity
+  ]
+end
+
+defmodule OpenSkyApp.Commands.RegisterExit do
+  # Exits typically don't need telemetry because the aircraft is gone,
+  # but keeping coordinates or last contact can be helpful for debugging!
+  @enforce_keys [:zone_id, :icao24]
+  defstruct [
+    :zone_id,
+    :icao24,
+    :origin_country,
+    :time_position,
+    :last_contact,
+    :longitude,
+    :latitude,
+    :baro_altitude,
+    :on_ground,
+    :velocity
+  ]
+end
+
+## Events 
+
+defmodule OpenSkyApp.Events.AircraftEnteredZone do
+  # This tells Elixir how to serialize this struct into a JSON string
+  @derive [Jason.Encoder]
+  defstruct [
+    :zone_id,
+    :icao24,
+    :origin_country,
+    :time_position,
+    :last_contact,
+    :longitude,
+    :latitude,
+    :baro_altitude,
+    :on_ground,
+    :velocity,
+    :occurred_at
+  ]
+end
+
+defmodule OpenSkyApp.Events.AircraftExitedZone do
+  @derive [Jason.Encoder]
+  defstruct [
+    :zone_id,
+    :icao24,
+    :origin_country,
+    :time_position,
+    :last_contact,
+    :longitude,
+    :latitude,
+    :baro_altitude,
+    :on_ground,
+    :velocity,
+    :occurred_at
+  ]
+end
+
+## Aggregates 
+
+defmodule OpenSkyApp.Aggregates.Zone do
+  defstruct zone: nil, tracked_aircraft: MapSet.new()
+
+  alias Commanded.Aggregates.Aggregate
+  @behaviour Aggregate
+
+  ## public API
+
+  # Create entered event
+  @impl Aggregate
+  def execute(
+        %OpenSkyApp.Aggregates.Zone{tracked_aircraft: tracked_aircraft},
+        %OpenSkyApp.Commands.RegisterEntry{} = cmd
+      ) do
+    # if the plane is in the tracked state already, do nothing
+    if MapSet.member?(tracked_aircraft, cmd.icao24) do
+      {:ok, []}
+    end
+
+    event = %OpenSkyApp.Events.AircraftEnteredZone{
+      zone_id: cmd.zone_id,
+      icao24: cmd.icao24,
+      origin_country: cmd.origin_country,
+      time_position: cmd.time_position,
+      last_contact: cmd.last_contact,
+      longitude: cmd.longitude,
+      latitude: cmd.latitude,
+      baro_altitude: cmd.baro_altitude,
+      on_ground: cmd.on_ground,
+      velocity: cmd.velocity,
+      occurred_at: DateTime.utc_now()
+    }
+
+    {:ok, event}
+  end
+
+  # Create left event
+  @impl Aggregate
+  def execute(
+        %OpenSkyApp.Aggregates.Zone{tracked_aircraft: tracked_aircraft},
+        %OpenSkyApp.Commands.RegisterExit{} = cmd
+      ) do
+    # if the plane is in the tracked state already, do nothing
+    if MapSet.member?(tracked_aircraft, cmd.icao24) do
+      event = %OpenSkyApp.Events.AircraftExitedZone{
+        zone_id: cmd.zone_id,
+        icao24: cmd.icao24,
+        origin_country: cmd.origin_country,
+        time_position: cmd.time_position,
+        last_contact: cmd.last_contact,
+        longitude: cmd.longitude,
+        latitude: cmd.latitude,
+        baro_altitude: cmd.baro_altitude,
+        on_ground: cmd.on_ground,
+        velocity: cmd.velocity,
+        occurred_at: DateTime.utc_now()
+      }
+
+      {:ok, event}
+    end
+  end
+
+  ## State mutators
+
+  @impl Aggregate
+  def apply(
+        %OpenSkyApp.Aggregates.Zone{tracked_aircraft: tracked_aircraft} = state,
+        %OpenSkyApp.Events.AircraftEnteredZone{icao24: icao}
+      ) do
+    ## when aircraft enters the zone, add to the state
+    %{state | tracked_aircraft: MapSet.put(tracked_aircraft, icao)}
+  end
+
+  @impl Aggregate
+  def apply(
+        %OpenSkyApp.Aggregates.Zone{tracked_aircraft: tracked_aircraft} = state,
+        %OpenSkyApp.Events.AircraftExitedZone{icao24: icao}
+      ) do
+    ## when aircraft enters the zone, add to the state
+    %{state | tracked_aircraft: MapSet.delete(tracked_aircraft, icao)}
+  end
+end
+
+## And the Router 
+
+defmodule OpenSkyApp.Router do
+  use Commanded.Commands.Router
+
+  # dispatch 
+
+  identify OpenSkyApp.Aggregates.Zone, by: :zone
+  dispatch([OpenSkyApp.Commands.RegisterEntry, OpenSkyApp.Commands.RegisterExit],
+    to: OpenSkyApp.Aggregates.Zone
+  )
+end
+```
+
+```elixir
 
 
 # get the pid
@@ -267,4 +440,4 @@ rr_mapset = MapSet.new(rr)
 
 ```
 
-<!-- livebook:{"offset":5739,"stamp":{"token":"XCP.UMjGvxiVJeaLTghEy9MZGCt9aUrsJjdna0mZhoWwK8Q-X9lyQ6pNmSEtZt-oJyjEBZEupEJqrwfam2Xs_6BjcjkkJqxlnCaT8fooSGK_ueJfGXCM4tjGJ4QLA-cTBq-5qqnw_BS6EGCQZc2NyPw-","version":2}} -->
+<!-- livebook:{"offset":9864,"stamp":{"token":"XCP.KDN7l0BEUQe_ubYCmaiWl34icONZfRGj6VgH_8CRj7cKNjuVC7BFRVozYASU4LUvw4YyWIJEflxKDjhiRNY8kDGYP_qb1mvnWwxubNCbXJHRKe4JTF7w05cjs_hGY80nVpNQxWBRVC6QeKdfoh0T","version":2}} -->
